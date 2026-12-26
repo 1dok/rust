@@ -24,13 +24,13 @@ VERSION="1.1.0"
 #   IPTV Proxy/iptv-proxy-linux-arm64
 #   IPTV Proxy/iptv-proxy-linux-armv7
 # 注意：目录名里有空格，raw 地址要写成 %20；raw 地址区分大小写
-IPTV_URL="${IPTV_URL:-https://raw.githubusercontent.com/YanG-1989/rust/main/IPTV%20Proxy/iptv-proxy-linux-{arch}}"
+IPTV_URL="${IPTV_URL:-https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/iptv-proxy-linux-{arch}}"
 
 # 脚本自身托管地址（远程一键自举用）
-SELF_URL="${IPTV_SELF_URL:-https://raw.githubusercontent.com/YanG-1989/rust/main/IPTV%20Proxy/iptv-proxy.sh}"
+SELF_URL="${IPTV_SELF_URL:-https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/iptv-proxy.sh}"
 
 # —— 备选：哪天改用 GitHub Release 发布，把上面 IPTV_URL 留空，再用下面这组 ——
-IPTV_REPO="${IPTV_REPO:-YanG-1989/rust}"
+IPTV_REPO="${IPTV_REPO:-1dok/rust}"
 IPTV_TAG="${IPTV_TAG:-latest}"
 IPTV_ASSET="${IPTV_ASSET:-iptv-proxy-linux-{arch}}"
 # ============================================================

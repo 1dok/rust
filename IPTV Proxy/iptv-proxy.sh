@@ -193,7 +193,17 @@ download_url() {
 
 # 下回来的得是个 ELF 可执行文件，不是 404 的 HTML 页
 looks_like_elf() {
-    local magic; magic="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
+    local magic
+
+    if command -v hexdump >/dev/null 2>&1; then
+        magic="$(hexdump -n 4 -e '4/1 "%02x"' "$1" 2>/dev/null)"
+    elif command -v od >/dev/null 2>&1; then
+        magic="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
+    else
+        err "缺少 hexdump 或 od，无法校验 ELF 文件"
+        return 1
+    fi
+
     [ "$magic" = "7f454c46" ]
 }
 

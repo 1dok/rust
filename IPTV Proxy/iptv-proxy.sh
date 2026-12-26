@@ -3,7 +3,7 @@
 #  iptv-proxy · 一键安装 / 管理脚本
 #  --------------------------------------------------------------------
 #  · 自动识别 CPU 架构 (amd64 / arm64 / armv7)，从 GitHub 下载编译好的二进制
-#  · 安装到 /opt/iptv-proxy，systemd / OpenRC 常驻 + 开机自启
+#  · 安装到 /opt/iptv-proxy，systemd / OpenRC / procd（OpenWrt/iStoreOS）常驻 + 开机自启
 #  · 内置：改面板端口 / 改面板账号密码 / 查看面板地址
 #
 #  iptv-proxy 本体不带命令行子命令（只接受一个配置文件路径），
@@ -12,24 +12,23 @@
 #      账号 → [panel] username
 #      密码 → [panel] password_sha256   (SHA-256 十六进制)
 #
+#  v1.1.1 变更：
+#   1) 新增 OpenWrt / iStoreOS procd 服务支持（原来只认 systemd / OpenRC）
+#   2) looks_like_elf 增强 busybox 兼容：
+#        - hexdump -e 不可用时回退到 hexdump -C
+#        - od -tx1 不可用时回退到 od -tx
+#
 
 set -uo pipefail
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 
 # ============================================================
 #  ★ 下载地址 ★
 # ============================================================
-#   IPTV Proxy/iptv-proxy-linux-amd64
-#   IPTV Proxy/iptv-proxy-linux-arm64
-#   IPTV Proxy/iptv-proxy-linux-armv7
-# 注意：目录名里有空格，raw 地址要写成 %20；raw 地址区分大小写
 IPTV_URL="${IPTV_URL:-https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/iptv-proxy-linux-{arch}}"
-
-# 脚本自身托管地址（远程一键自举用）
 SELF_URL="${IPTV_SELF_URL:-https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/iptv-proxy.sh}"
 
-# —— 备选：哪天改用 GitHub Release 发布，把上面 IPTV_URL 留空，再用下面这组 ——
 IPTV_REPO="${IPTV_REPO:-1dok/rust}"
 IPTV_TAG="${IPTV_TAG:-latest}"
 IPTV_ASSET="${IPTV_ASSET:-iptv-proxy-linux-{arch}}"
@@ -43,15 +42,14 @@ APP_LOG="$APP_DIR/iptv-proxy.log"
 SERVICE_NAME="iptv-proxy"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 OPENRC_FILE="/etc/init.d/${SERVICE_NAME}"
+PROCD_FILE="/etc/init.d/${SERVICE_NAME}"
 MARK="# managed-by: iptv-proxy.sh"
-# 脚本副本 + 软链，装完可以直接敲 iptv-proxy 打开菜单
 SELF_COPY="$APP_DIR/iptv-proxy.sh"
 CLI_LINK="/usr/local/bin/iptv-proxy"
 
 DEFAULT_PORT=19899
 DEFAULT_USER="admin"
 DEFAULT_PASS="admin"
-# SHA-256("admin")
 DEFAULT_HASH="8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918"
 
 RED='\033[0;31m'; GRN='\033[0;32m'; YEL='\033[1;33m'; BLU='\033[0;36m'
@@ -112,12 +110,18 @@ SELF="$(self_path)"
 # ============================================================
 has_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
 has_openrc()  { command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; }
+# OpenWrt / iStoreOS: procd + /etc/rc.common
+has_procd()   { [ -f /etc/rc.common ] && [ -x /sbin/procd ]; }
+
 is_installed() { [ -x "$BIN" ]; }
 
-# ---- 服务抽象层：systemd 与 OpenRC(Alpine) 统一入口 ----
+# ---- 服务抽象层：systemd / OpenRC / procd 统一入口 ----
 svc_managed() {
-    { has_systemd && [ -f "$SERVICE_FILE" ]; } || { has_openrc && [ -f "$OPENRC_FILE" ]; }
+    { has_systemd && [ -f "$SERVICE_FILE" ]; } || \
+    { has_openrc  && [ -f "$OPENRC_FILE"  ]; } || \
+    { has_procd   && [ -f "$PROCD_FILE"   ]; }
 }
+
 svc_write_and_enable() {
     if has_systemd; then
         write_service
@@ -125,22 +129,31 @@ svc_write_and_enable() {
     elif has_openrc; then
         write_openrc
         rc-update add "$SERVICE_NAME" default >/dev/null 2>&1
+    elif has_procd; then
+        write_procd
+        "$PROCD_FILE" enable >/dev/null 2>&1
     fi
 }
-svc_do() { # action
+
+svc_do() { # action (start / stop / restart)
     if has_systemd && [ -f "$SERVICE_FILE" ]; then
         systemctl "$1" "$SERVICE_NAME"
     elif has_openrc && [ -f "$OPENRC_FILE" ]; then
         rc-service "$SERVICE_NAME" "$1"
+    elif has_procd && [ -f "$PROCD_FILE" ]; then
+        "$PROCD_FILE" "$1"
     else
         return 2
     fi
 }
+
 svc_active() {
     if has_systemd && [ -f "$SERVICE_FILE" ]; then
         systemctl is-active --quiet "$SERVICE_NAME"
     elif has_openrc && [ -f "$OPENRC_FILE" ]; then
         rc-service "$SERVICE_NAME" status >/dev/null 2>&1
+    elif has_procd && [ -f "$PROCD_FILE" ]; then
+        "$PROCD_FILE" running >/dev/null 2>&1
     else
         return 1
     fi
@@ -192,13 +205,21 @@ download_url() {
 }
 
 # 下回来的得是个 ELF 可执行文件，不是 404 的 HTML 页
+# ★ v1.1.1 增强：busybox 兼容性回退链
 looks_like_elf() {
     local magic
 
     if command -v hexdump >/dev/null 2>&1; then
+        # 优先用标准 hexdump -e 格式
         magic="$(hexdump -n 4 -e '4/1 "%02x"' "$1" 2>/dev/null)"
+        # 某些 busybox 版本对 -e 支持不完整，回退到 -C 再 awk 抽字段
+        if [ -z "$magic" ]; then
+            magic="$(hexdump -C -n 4 "$1" 2>/dev/null | awk 'NR==1 {print $2$3$4$5}')"
+        fi
     elif command -v od >/dev/null 2>&1; then
+        # 部分 busybox od 不支持 -tx1，回退到 -tx
         magic="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
+        [ -z "$magic" ] && magic="$(od -An -tx -N4 "$1" 2>/dev/null | tr -d ' \n')"
     else
         err "缺少 hexdump 或 od，无法校验 ELF 文件"
         return 1
@@ -256,7 +277,6 @@ cfg_set() { # section key value(已按 TOML 语法写好，字符串要自带引
     [ -f "$CONFIG" ] || { err "配置文件不存在: $CONFIG"; return 1; }
     local tmp; tmp="$(mktemp "${CONFIG}.XXXXXX")" || return 1
     awk -v s="[$1]" -v k="$2" -v v="$3" '
-        # 空行先攒着：新增 key 要插在段落末尾的空行之前，不然会掉到下一段里
         function flush(  i) { for (i = 1; i <= nb; i++) print buf[i]; nb = 0 }
         BEGIN { inx = 0; done = 0; found = 0; nb = 0 }
         {
@@ -283,13 +303,11 @@ cfg_set() { # section key value(已按 TOML 语法写好，字符串要自带引
     mv -f "$tmp" "$CONFIG"
 }
 
-# 从 [server] bind 里取端口
 get_port() {
     local b; b="$(cfg_get server bind)"
     [ -z "$b" ] && { echo "$DEFAULT_PORT"; return; }
     echo "${b##*:}"
 }
-# 换端口但保留原来的监听地址前缀（[::] / 0.0.0.0 …）
 set_port() { # port
     local b host; b="$(cfg_get server bind)"
     host="[::]"
@@ -298,7 +316,6 @@ set_port() { # port
     cfg_set server bind "\"${host}:$1\""
 }
 
-# 生成一份最小可用配置：其余项进面板改，保存后后端会自动补全整个文件
 write_default_config() { # port user hash
     step "生成配置 $CONFIG"
     cat > "$CONFIG" <<EOF
@@ -334,7 +351,7 @@ EOF
 }
 
 # ============================================================
-#  服务单元
+#  服务单元：systemd
 # ============================================================
 write_service() {
     step "写入 $SERVICE_FILE"
@@ -342,8 +359,6 @@ write_service() {
 [Unit]
 ${MARK}
 Description=iptv-proxy · IPTV 代理 + Web 管理面板
-# network-online 而不是 network：后者只保证网络栈起来了，不保证拿到地址，
-# 监听具体 IP 的服务会 bind 失败
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
@@ -352,12 +367,10 @@ StartLimitBurst=10
 [Service]
 Type=simple
 User=root
-# 必须指到 APP_DIR：缓存目录 cache/ 和日志 iptv-proxy.log 都是相对路径
 WorkingDirectory=${APP_DIR}
 ExecStart=${BIN} ${CONFIG}
 Restart=always
 RestartSec=3
-# 文件句柄上限：多人同时看的时候 accept 会撞默认值报 EMFILE
 LimitNOFILE=1048576
 StandardOutput=journal
 StandardError=journal
@@ -370,6 +383,9 @@ EOF
     has_systemd && systemctl daemon-reload
 }
 
+# ============================================================
+#  服务单元：OpenRC（Alpine）
+# ============================================================
 write_openrc() {
     step "写入 $OPENRC_FILE"
     cat > "$OPENRC_FILE" <<EOF
@@ -392,6 +408,37 @@ depend() {
 }
 EOF
     chmod 755 "$OPENRC_FILE"
+}
+
+# ============================================================
+#  服务单元：procd（OpenWrt / iStoreOS）★ v1.1.1 新增
+# ============================================================
+write_procd() {
+    step "写入 $PROCD_FILE"
+    cat > "$PROCD_FILE" <<EOF
+#!/bin/sh /etc/rc.common
+${MARK}
+
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    # 用 sh -c + exec 把工作目录切到 APP_DIR，再 exec 到二进制（PID 不变，procd 能正确追踪）
+    procd_set_param command /bin/sh -c "cd ${APP_DIR} && exec ${BIN} ${CONFIG}"
+    # 配置文件变化时自动重启
+    procd_set_param file ${CONFIG}
+    # 崩溃自动重启：3600s 内重启 5 次无限制
+    procd_set_param respawn 3600 5 0
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    # 文件句柄上限
+    procd_set_param limits nofile="1048576 1048576"
+    procd_close_instance
+}
+EOF
+    chmod 755 "$PROCD_FILE"
 }
 
 # ============================================================
@@ -419,7 +466,7 @@ download_binary() {
 }
 
 install_cli() {
-    mkdir -p "$APP_DIR"
+    mkdir -p "$APP_DIR" "$(dirname "$CLI_LINK")" 2>/dev/null
     if [ "$SELF" != "$SELF_COPY" ]; then
         cp -f "$SELF" "$SELF_COPY" 2>/dev/null && chmod +x "$SELF_COPY"
     fi
@@ -427,7 +474,6 @@ install_cli() {
         && info "已软链到 $CLI_LINK（以后直接敲 iptv-proxy 打开菜单）"
 }
 
-# 起来之后探一下 /health，确认真的在监听
 health_check() { # port
     local i code
     for i in 1 2 3 4 5 6 7 8; do
@@ -447,7 +493,6 @@ cmd_install() {
     download_binary || return 1
     install_cli
 
-    # 首次安装：问端口 / 账号 / 密码，然后落配置
     if [ ! -f "$CONFIG" ]; then
         local port="$DEFAULT_PORT" user="$DEFAULT_USER" pass="$DEFAULT_PASS"
         if [ "${IP_AUTO:-}" != 1 ]; then
@@ -476,12 +521,12 @@ cmd_install() {
         info "已有配置，保留不动：$CONFIG"
     fi
 
-    if has_systemd || has_openrc; then
+    if has_systemd || has_openrc || has_procd; then
         svc_write_and_enable
         svc_do restart >/dev/null 2>&1
         sleep 1
     else
-        warn "系统既无 systemd 也无 OpenRC，跳过服务安装。前台运行：cd $APP_DIR && ./iptv-proxy config.toml"
+        warn "系统既无 systemd / OpenRC / procd，跳过服务安装。前台运行：cd $APP_DIR && ./iptv-proxy config.toml"
     fi
 
     command -v ffmpeg >/dev/null 2>&1 || \
@@ -506,7 +551,6 @@ cmd_install() {
     firewall_hint "$port"
 }
 
-# ---- 更新：只换二进制，保留配置 ----
 cmd_update() {
     need_root "$@"
     is_installed || { err "还没安装，先选 1 安装"; return 1; }
@@ -524,7 +568,6 @@ cmd_update() {
     fi
 }
 
-# ---- 重装：备份配置后干净重装 ----
 cmd_reinstall() {
     need_root "$@"
     is_installed || { err "还没安装，先选 1 安装"; return 1; }
@@ -534,7 +577,6 @@ cmd_reinstall() {
     [ -f "$CONFIG" ] && cp -f "$CONFIG" "${CONFIG}.bak" && info "配置已备份到 ${CONFIG}.bak"
     svc_managed && svc_do stop >/dev/null 2>&1
     rm -f "$CONFIG"
-    # 走全新安装流程（会重新问端口/账号/密码）
     cmd_install "$@"
 }
 
@@ -555,8 +597,7 @@ show_panel_url() {
     echo -e "   ${DIM}订阅 / 播放地址在面板「分组管理」里生成${NC}"
 }
 
-# 改配置前先停服务，改完再起 —— 避免和后端自身的热重载 / 回写打架
-apply_config_change() { # 描述
+apply_config_change() {
     if svc_managed; then
         svc_do restart >/dev/null 2>&1 && info "已重启生效"
     else
@@ -614,7 +655,7 @@ svc() { # action
     if svc_managed; then
         need_root; svc_do "$1"
     else
-        err "未托管为系统服务（systemd/OpenRC）"; return 1
+        err "未托管为系统服务（systemd/OpenRC/procd）"; return 1
     fi
 }
 cmd_start()   { svc start   && info "已启动"; }
@@ -625,19 +666,29 @@ cmd_status()  {
         systemctl status "$SERVICE_NAME" --no-pager -l 2>/dev/null || true
     elif has_openrc && [ -f "$OPENRC_FILE" ]; then
         rc-service "$SERVICE_NAME" status 2>/dev/null || true
+    elif has_procd && [ -f "$PROCD_FILE" ]; then
+        if "$PROCD_FILE" running >/dev/null 2>&1; then
+            echo -e "${GRN}iptv-proxy 运行中${NC}"
+        else
+            echo -e "${RED}iptv-proxy 未运行${NC}"
+        fi
+        # 尝试打印 pid
+        local p; p="$(pidof iptv-proxy 2>/dev/null)"
+        [ -n "$p" ] && echo "PID: $p"
     else
-        warn "未托管为系统服务（systemd/OpenRC）"
+        warn "未托管为系统服务（systemd/OpenRC/procd）"
     fi
 }
 cmd_log() {
     echo "(Ctrl+C 停止查看)"; sleep 1
-    # 优先看程序自己写的日志，内容比 journal 详细（面板日志页读的也是这个文件）
     if [ -f "$APP_LOG" ]; then
         tail -n 100 -f "$APP_LOG" 2>/dev/null || true
     elif has_systemd && [ -f "$SERVICE_FILE" ]; then
         journalctl -u "$SERVICE_NAME" -n 100 -f --no-pager 2>/dev/null || true
     elif has_openrc && [ -f "$OPENRC_FILE" ]; then
         tail -n 100 -f "/var/log/${SERVICE_NAME}.log" 2>/dev/null || true
+    elif has_procd; then
+        logread -f 2>/dev/null | grep -i iptv-proxy || true
     else
         warn "找不到日志"
     fi
@@ -655,6 +706,11 @@ cmd_uninstall() {
         rc-service "$SERVICE_NAME" stop 2>/dev/null || true
         rc-update del "$SERVICE_NAME" default >/dev/null 2>&1 || true
         rm -f "$OPENRC_FILE"
+        info "服务已移除"
+    elif has_procd && [ -f "$PROCD_FILE" ]; then
+        "$PROCD_FILE" stop 2>/dev/null || true
+        "$PROCD_FILE" disable 2>/dev/null || true
+        rm -f "$PROCD_FILE"
         info "服务已移除"
     fi
     [ -L "$CLI_LINK" ] && rm -f "$CLI_LINK"

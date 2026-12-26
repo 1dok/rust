@@ -76,4 +76,19 @@ bash <(curl -fsSL https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/
 
 ## 📝 更新日志
 
-最近更新见 [CHANGELOG.md](CHANGELOG.md)。
+v1.1.1
+新增 OpenWrt / iStoreOS 的 procd 服务支持：写入 /etc/init.d/iptv-proxy（#!/bin/sh /etc/rc.common + USE_PROCD=1），procd 跟踪进程、崩溃自动重启、配置变化自动重载、enable 开机自启。
+
+增强 ELF 校验的 BusyBox 兼容性：hexdump -e 不可用时回退到 hexdump -C；od -tx1 不可用时回退到 od -tx。
+
+cmd_status / cmd_log / cmd_uninstall 增加 procd 分支，行为与 systemd / OpenRC 一致。
+
+install_cli 提前确保 /usr/local/bin 存在。
+
+v1.1.0
+初始公开版本：自动识别 amd64 / arm64 / armv7，systemd / OpenRC 托管，一键安装、更新、改端口、改密码、卸载。
+
+最近更新见 CHANGELOG.md。
+
+text
+

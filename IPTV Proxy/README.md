@@ -15,7 +15,7 @@
 ## 🚀 安装
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/YanG-1989/rust/main/IPTV%20Proxy/iptv-proxy.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/iptv-proxy.sh)
 ```
 
 打开管理菜单，选 `1` 安装。装的时候会问三个问题，**全部回车走默认值也行**：

@@ -1,3 +1,4 @@
+markdown
 # 📺 IPTV Proxy
 
 **IPTV 代理 + Web 管理面板 · 一键部署**
@@ -15,10 +16,7 @@
 ## 🚀 安装
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/YanG-1989/rust/main/IPTV%20Proxy/iptv-proxy.sh)
-
-
-
+bash <(curl -fsSL https://raw.githubusercontent.com/1dok/rust/main/IPTV%20Proxy/iptv-proxy.sh)
 打开管理菜单，选 1 安装。装的时候会问三个问题，全部回车走默认值也行：
 
 问题	默认
@@ -69,6 +67,7 @@ iptv-proxy uninstall	卸载
 text
 /opt/iptv-proxy/
 ├── iptv-proxy          二进制
+├── iptv-proxy.sh       管理脚本副本
 ├── config.toml         配置（面板里改的东西都存这）
 ├── iptv-proxy.log      运行日志
 └── cache/              切片缓存、台标、EPG 数据
@@ -98,17 +97,3 @@ install_cli 提前确保 /usr/local/bin 存在。
 v1.1.0
 初始公开版本：自动识别 amd64 / arm64 / armv7，systemd / OpenRC 托管，一键安装、更新、改端口、改密码、卸载。
 
-最近更新见 CHANGELOG.md。
-
-text
-
-### 改动要点
-
-| 位置 | 改动 |
-| --- | --- |
-| 顶部徽章 | `systemd \| OpenRC` → `systemd \| OpenRC \| procd` |
-| 安装段 | 把「systemd（Alpine 用 OpenRC）」这句话换成一张**系统 → 服务托管**对照表，并新增 **路由器 / 软路由（iStoreOS / OpenWrt）** 小节 |
-| 说明段 | 补充 ELF 校验的 BusyBox 兼容性，以及「为什么 iStoreOS 原来装完不自启」的解释 |
-| 更新日志 | 把原来看起来像占位的内容，换成 v1.1.0 / v1.1.1 两条真实的变更记录 |
-
-> ⚠️ 顺带提醒：你 fork 之后 README 里的安装 URL 还在指 `YanG-1989/rust`，记得一起改成 `1dok/rust`，否则用户跑到的还是上游那个不带 procd 的旧脚本。装完后 `/opt/iptv-proxy/iptv-proxy.sh` 里写入的 `SELF_URL` 也要跟你 fork 保持一致（脚本 v1.1.1 已默认指向 `1dok/rust`）。
